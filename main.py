@@ -2,169 +2,128 @@ import os
 
 
 def main():
-    in_dir = os.environ.get("MAKEFUN_INPUT_DIR", "/input")
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    trans = b"0" * 46 + b"1" + b"0" * 22 + b"1" + b"0" * 13 + b"1" + b"0" * 172
-    walls = b"#" * 128
-
-    for fname in os.listdir(in_dir):
-        if not fname.endswith(".in"):
+    trans = bytes.maketrans(b".SE#", b"1110")
+    walls = b"#" * 132
+    in_dir = os.getenv("MAKEFUN_INPUT_DIR", "/input")
+    out_dir = os.getenv("MAKEFUN_OUTPUT_DIR", "/output")
+    o_bin = getattr(os, "O_BINARY", 0)
+    w_flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | o_bin
+    for name in os.listdir(in_dir):
+        if not name.endswith(".in"):
             continue
-        with open(os.path.join(in_dir, fname), "rb") as reader:
-            data = reader.read()
-        if not data.endswith(b"\n"):
-            data += b"\n"
-        nl = data.find(10)
-        cursor = nl + 1
-        answers = []
-
-        for _ in range(int(data[:nl])):
-            sp = data.find(32, cursor)
+        fd = os.open(f"{in_dir}/{name}", os.O_RDONLY | o_bin)
+        data = os.read(fd, 1 << 20)
+        os.close(fd)
+        pos = data.find(10) + 1
+        out = []
+        for _ in range(int(data[: pos - 1])):
+            sp = data.find(32, pos)
             nl = data.find(10, sp + 1)
-            rows, cols = int(data[cursor:sp]), int(data[sp + 1 : nl])
-            base, stride = nl + 1, cols + 1
-            span = rows * stride
-            limit = base + span
-            cursor = limit
-
-            s_abs, e_abs = data.find(83, base, limit), data.find(69, base, limit)
-            s_rel, e_rel = s_abs - base, e_abs - base
-            s_row, s_col = divmod(s_rel, stride)
-            e_row, e_col = divmod(e_rel, stride)
-            r_gap, c_gap = abs(e_row - s_row), abs(e_col - s_col)
-            manh = r_gap + c_gap
-            if manh == 1:
-                answers.append("1")
+            rows = int(data[pos:sp])
+            cols = int(data[sp + 1 : nl])
+            width = cols + 1
+            pos = nl + 1 + rows * width
+            raw = data[nl + 1 : pos]
+            sparse = raw.count(35) * 5 < rows * cols
+            raw = raw.replace(b"\n", b"#" if width & 1 else b"##")
+            width |= 1
+            start = raw.find(83)
+            goal = raw.find(69)
+            if abs(start - goal) in (1, width):
+                out.append("1")
                 continue
-
-            bend = base + s_row * stride + e_col
-            h0, h1 = (s_abs + 1, bend + 1) if s_abs <= bend else (bend, s_abs)
-            v0, v1 = (bend, e_abs) if bend <= e_abs else (e_abs, bend)
-            if data.find(35, h0, h1) == -1 and 35 not in data[v0 + stride : v1 : stride]:
-                answers.append(str(manh))
+            grid = bytearray(raw + walls[: width + 1 - (len(raw) & 1)])
+            steps = ans = 0
+            for _ in (0, 1):
+                while True:
+                    nxt = -1
+                    for d in (-1, 1, -width, width):
+                        if grid[start + d] > 35:
+                            nxt = -2 if nxt != -1 else start + d
+                    if nxt < 0:
+                        ans = -1 if nxt == -1 else 0
+                        break
+                    if nxt == goal:
+                        ans = steps + 1
+                        break
+                    grid[start] = 35
+                    step = nxt - start
+                    if step in (-1, 1):
+                        lim = grid.find(35, nxt) - 1 if step == 1 else grid.rfind(35, 0, start) + 1
+                        if (start - goal) * (lim - goal) <= 0:
+                            ans = steps + abs(goal - start)
+                            break
+                        lo = nxt if step == 1 else lim + 1
+                        hi = lim if step == 1 else start
+                        run = hi - lo
+                        if run > 0:
+                            w_seg = walls[:run]
+                            if (lo < width or grid[lo - width : hi - width] == w_seg) and grid[lo + width : hi + width] == w_seg:
+                                grid[lo:hi] = w_seg
+                                steps += run + 1
+                                start = lim
+                                continue
+                    start = nxt
+                    steps += 1
+                if ans:
+                    break
+                start, goal = goal, start
+            if ans:
+                out.append(str(ans))
                 continue
-
-            if span >= 400 and data.count(35, base, limit) * 5 < span:
-                r_step = stride if e_row >= s_row else -stride
-                r_ptr = base + s_row * stride + min(s_col, e_col)
-                box_w, flip, reach = c_gap + 1, s_col < e_col, 1
-                for _ in range(r_gap + 1):
-                    seg = data[r_ptr : r_ptr + box_w].translate(trans)
-                    mask = int(seg[::-1] if flip else seg, 2)
+            sr, sc = divmod(start, width)
+            er, ec = divmod(goal, width)
+            c_lo = ec if ec < sc else sc
+            span = abs(ec - sc)
+            min_steps = steps + abs(sr - er) + span
+            c1 = sr * width + ec
+            if 35 not in grid[sr * width + c_lo : sr * width + c_lo + span + 1] and 35 not in grid[min(c1, goal) : max(c1, goal) + 1 : width]:
+                out.append(str(min_steps))
+                continue
+            if sparse:
+                r_step = width if er >= sr else -width
+                reach = 1
+                for r_off in range(sr * width, er * width + r_step, r_step):
+                    seg = grid[r_off + c_lo : r_off + c_lo + span + 1]
+                    mask = int((seg[::-1] if ec > sc else seg).translate(trans), 2)
                     reach &= mask
                     if not reach:
                         break
                     reach = (((mask + reach) ^ mask) | reach) & mask
-                    r_ptr += r_step
-                if (reach >> c_gap) & 1:
-                    answers.append(str(manh))
+                if reach >> span:
+                    out.append(str(min_steps))
                     continue
-
-            ends, seals, walked, done = [s_rel, e_rel], [-1, -1], 0, None
-            for idx in (0, 1):
-                cur, goal, prev = ends[idx], ends[1 - idx], -1
-                while cur != goal:
-                    ptr = base + cur
-                    if prev >= 0:
-                        step = cur - prev
-                        if 0 <= cur + step < span and data[ptr + step] == 46:
-                            hz = step == 1 or step == -1
-                            stop = (ptr + stride if step == 1 else max(base - 1, ptr - stride)) if hz else (limit if step > 0 else base - 1)
-                            ray = data[ptr + step : stop : step]
-                            k = len(ray) - len(ray.lstrip(b"."))
-                            if (goal - cur) % step == 0 and 0 < (goal - cur) // step < k:
-                                k = (goal - cur) // step
-                            if k >= 2:
-                                far, ws, perp = ptr + k * step, walls[:k], (stride if hz else 1)
-                                b_lo = (cur < stride) if hz else (cur % stride == 0)
-                                b_hi = (cur + stride >= span) if hz else (data[ptr + 1] == 10)
-                                if (b_lo or data[ptr - perp : far - perp : step] == ws) and (b_hi or data[ptr + perp : far + perp : step] == ws):
-                                    cur += k * step
-                                    prev, walked = cur - step, walked + k
-                                    if cur == goal:
-                                        break
-                                    ptr = base + cur
-                    nbs = [v for v in (cur - 1, cur + 1, cur - stride, cur + stride) if v != prev and 0 <= v < span and data[base + v] >= 46]
-                    if len(nbs) != 1:
-                        if not nbs:
-                            done = "-1"
-                        break
-                    prev, cur, walked = cur, nbs[0], walked + 1
-                if done is not None or cur == goal:
-                    if done is None:
-                        done = str(walked)
-                    break
-                ends[idx], seals[idx] = cur, prev
-
-            if done is not None:
-                answers.append(done)
-                continue
-
-            s_cur, e_cur = ends
-            raw, odd_c = data[base:limit], cols & 1
-            if odd_c:
-                raw = raw.replace(b"\n", b"\n\n")
-            width = stride + odd_c
-            if len(raw) & 1:
-                raw += b"\n"
-
-            top, half = (len(raw) >> 1) - 1, width >> 1
-            half1 = half + 1
-            bits = raw.translate(trans)
-            free = [int(bits[0::2], 2), int(bits[1::2], 2)]
-            s_idx = s_cur + (s_cur // stride) * odd_c
-            e_idx = e_cur + (e_cur // stride) * odd_c
-            fronts = [1 << (top - (s_idx >> 1)), 1 << (top - (e_idx >> 1))]
-            par = [s_idx & 1, e_idx & 1]
-            for cut in (s_cur, e_cur, seals[0], seals[1]):
-                if cut >= 0:
-                    m_idx = cut + (cut // stride) * odd_c
-                    free[m_idx & 1] &= ~(1 << (top - (m_idx >> 1)))
-
-            rem = 0
-            for idx in (0, 1):
-                if par[idx]:
-                    rem += 1
-                    mid = fronts[idx] | (fronts[idx] << half)
-                    nbr = mid | (mid >> half1)
-                    if not par[1 - idx] and (nbr & fronts[1 - idx]):
-                        done = str(walked + rem)
-                        break
-                    fronts[idx] = nbr & free[0]
-                    if not fronts[idx]:
-                        done = "-1"
-                        break
-                    free[0] ^= fronts[idx]
-                    par[idx] = 0
-            if done is not None:
-                answers.append(done)
-                continue
-
-            front_s, front_e = fronts
-            even_free, odd_free = free
-            min_rem = abs(e_cur // stride - s_cur // stride) + abs(e_cur % stride - s_cur % stride)
+            grid[start] = grid[goal] = 35
+            bits = grid.translate(trans)
+            top = (len(bits) >> 1) - 1
+            avail = [int(bits[0::2], 2), int(bits[1::2], 2)]
+            par_s = start & 1
+            par_e = goal & 1
+            cur_s = 1 << (top - (start >> 1))
+            cur_e = 1 << (top - (goal >> 1))
+            hs = width >> 1
+            hs1 = hs + 1
+            ans = -1
             while True:
-                if front_s.bit_count() > front_e.bit_count():
-                    front_s, front_e = front_e, front_s
-                for step_hit in (2, 4, 6, 8):
-                    mid = front_s | (front_s << half1)
-                    odd1 = (mid | (mid >> half)) & odd_free
-                    odd_free ^= odd1
-                    mid = odd1 | (odd1 << half)
-                    nbr = mid | (mid >> half1)
-                    if rem + step_hit >= min_rem and (nbr & front_e):
-                        done = str(walked + rem + step_hit)
-                        break
-                    front_s = nbr & even_free
-                    even_free ^= front_s
-                if done is not None or not front_s:
-                    answers.append("-1" if done is None else done)
+                steps += 1
+                if not (steps & 3) and cur_s.bit_count() > cur_e.bit_count():
+                    cur_s, cur_e, par_s, par_e = cur_e, cur_s, par_e, par_s
+                if not par_s:
+                    nb = cur_s | (cur_s << 1) | (cur_s >> hs) | (cur_s << hs1)
+                else:
+                    nb = cur_s | (cur_s >> 1) | (cur_s << hs) | (cur_s >> hs1)
+                par_s ^= 1
+                if steps >= min_steps and par_s == par_e and (nb & cur_e):
+                    ans = steps
                     break
-                rem += 8
+                cur_s = nb & avail[par_s]
+                if not cur_s:
+                    break
+                avail[par_s] ^= cur_s
+            out.append(str(ans))
+        fd = os.open(f"{out_dir}/{name[:-3]}.out", w_flags, 0o644)
+        os.write(fd, ("\n".join(out) + "\n").encode())
+        os.close(fd)
 
-        with open(os.path.join(out_dir, fname[:-3] + ".out"), "wb") as writer:
-            writer.write(("\n".join(answers) + "\n").encode())
 
-
-if __name__ == "__main__":
-    main()
+main()
